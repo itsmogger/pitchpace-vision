@@ -1,0 +1,746 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0A0E12">
+<title>PitchPace Vision v2</title>
+<style>
+  :root {
+    color-scheme:dark;
+    --bg:#0A0E12; --green:#00E676; --cyan:#00D2FF; --amber:#FFB300;
+    --text:#f4f9fc; --muted:#b9c8d2; --line:#40525e;
+    font:15px/1.35 system-ui,sans-serif;
+  }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--text) }
+  button,input { font:inherit; color:inherit }
+  button {
+    min-height:42px; padding:.45rem .6rem; border:1px solid var(--line);
+    border-radius:10px; background:#121b22; font-weight:700; cursor:pointer;
+  }
+  button:disabled { opacity:.42; cursor:default }
+  button:focus-visible,input:focus-visible {
+    outline:2px solid var(--cyan); outline-offset:3px;
+  }
+  .primary { background:var(--green); border-color:var(--green); color:#07140c }
+  button[aria-pressed="true"] { border-color:var(--cyan); color:var(--cyan) }
+  .app { position:fixed; inset:0; overflow:hidden; isolation:isolate }
+  video,canvas,.grid { position:absolute; inset:0; width:100%; height:100% }
+  video { object-fit:cover; object-position:center; visibility:hidden }
+  .app.camera video { visibility:visible }
+  .grid {
+    background:radial-gradient(ellipse at 50% 65%,#12312b,transparent 68%),
+      repeating-linear-gradient(0deg,transparent 0 37px,#00d2ff17 38px 39px),
+      repeating-linear-gradient(90deg,transparent 0 37px,#00d2ff17 38px 39px),
+      var(--bg);
+  }
+  .app.camera .grid { display:none }
+  canvas { touch-action:manipulation }
+  .app.calibrating canvas { cursor:crosshair }
+  .hud {
+    pointer-events:none; position:absolute; inset:0 0 auto;
+    padding:calc(.6rem + env(safe-area-inset-top)) max(.6rem,env(safe-area-inset-right))
+      0 max(.6rem,env(safe-area-inset-left));
+  }
+  .headline,.readouts,.tools,.dialog-head,.actions {
+    display:flex; align-items:center; gap:.4rem;
+  }
+  .headline,.dialog-head { justify-content:space-between }
+  h1 { margin:0; font-size:clamp(1rem,4vw,1.3rem); text-shadow:0 1px 6px #000 }
+  h2 { margin:0; font-size:1.2rem }
+  .badge,.metric,.notice {
+    background:#0a0e12ed; border:1px solid var(--line); border-radius:10px;
+  }
+  .badge { color:var(--cyan); padding:.26rem .5rem; font-size:.73rem; font-weight:800 }
+  .readouts { margin-top:.5rem; align-items:stretch }
+  .metric { flex:1; min-width:0; padding:.34rem .42rem }
+  .metric small { display:block; color:var(--muted); font-size:.66rem }
+  .metric output { display:block; font-variant-numeric:tabular-nums; font-weight:800;
+    font-size:clamp(.84rem,3.8vw,1.22rem); white-space:nowrap }
+  .metric:first-child output { color:var(--green) }
+  .flash-row { display:flex; gap:.4rem; justify-content:center; margin-top:.55rem }
+  .flash-feint { color:var(--green) }
+  .flash-touch { color:var(--amber); border-color:var(--amber) }
+  .bottom {
+    position:absolute; inset:auto 0 0; padding:.42rem
+      max(.5rem,env(safe-area-inset-right))
+      calc(.5rem + env(safe-area-inset-bottom)) max(.5rem,env(safe-area-inset-left));
+    background:#0a0e12f5; border-top:1px solid var(--line);
+  }
+  .notice { margin:0 0 .4rem; padding:.38rem .52rem; color:var(--muted); font-size:.76rem }
+  .tools { flex-wrap:wrap; margin-bottom:.38rem }
+  .tools label { display:flex; align-items:center; gap:.3rem; font-size:.78rem }
+  input[type=number] {
+    width:4.5rem; min-height:38px; border:1px solid var(--line);
+    border-radius:8px; background:#121b22; padding:.25rem; font-size:16px;
+  }
+  .buttons { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.34rem }
+  .buttons button,.tools button { font-size:.74rem }
+  .subline { color:var(--cyan); margin:.28rem 0 0; font-size:.74rem; font-variant-numeric:tabular-nums }
+  dialog {
+    color:var(--text); background:#10171e; border:1px solid var(--line);
+    border-radius:16px 16px 0 0; width:min(100%,45rem); max-width:none;
+    max-height:min(75dvh,40rem); margin:auto auto 0; padding:1rem;
+    padding-bottom:calc(1rem + env(safe-area-inset-bottom)); overflow:auto;
+  }
+  dialog::backdrop { background:#000a }
+  #pb { display:grid; grid-template-columns:repeat(3,1fr); gap:.45rem; margin:.65rem 0 }
+  #pb div { background:var(--bg); border-radius:8px; padding:.5rem }
+  #pb small,#logNote { color:var(--muted) }
+  #pb strong { display:block; color:var(--green) }
+  #runs { padding-left:1.4rem }
+  #runs li { margin:.5rem 0; font-variant-numeric:tabular-nums }
+</style>
+</head>
+<body>
+<main class="app" id="app">
+  <div class="grid" aria-hidden="true"></div>
+  <video id="video" autoplay muted playsinline></video>
+  <canvas id="overlay" aria-label="Camera overlay and virtual gate placement area"></canvas>
+
+  <header class="hud">
+    <div class="headline">
+      <h1>PitchPace Vision v2</h1>
+      <span class="badge" id="badge">STANDBY</span>
+    </div>
+    <div class="readouts">
+      <div class="metric"><small>Peak · km/h</small><output id="peak">—</output></div>
+      <div class="metric"><small>Split · s</small><output id="split">—</output></div>
+      <div class="metric"><small>Feints</small><output id="feints">0</output></div>
+      <div class="metric"><small>Ball Touches</small><output id="touches">0</output></div>
+    </div>
+    <div class="flash-row">
+      <div class="badge flash-feint" id="feintFlash" hidden>+1 FEINT</div>
+      <div class="badge flash-touch" id="touchFlash" hidden>BALL TOUCH</div>
+    </div>
+  </header>
+
+  <section class="bottom" aria-label="Training controls">
+    <p class="notice" id="notice" role="status"></p>
+    <div class="tools">
+      <label>Lane <input id="meters" aria-label="Lane distance in meters"
+        type="number" inputmode="decimal" min="0.5" max="1000" step="any" value="15"> m</label>
+      <button id="shuttle" aria-pressed="false">Shuttle: off</button>
+      <button id="ballToggle" aria-pressed="false">Ball AI: off</button>
+      <button id="replay" hidden>Replay</button>
+    </div>
+    <div class="buttons">
+      <button class="primary" id="camera">Start camera</button>
+      <button id="flip">Camera: rear</button>
+      <button id="calibrate" aria-pressed="false">Calibrate lane</button>
+      <button id="demo">Demo / Mock</button>
+      <button id="history">History & PB</button>
+    </div>
+    <p class="subline" id="detail">—</p>
+  </section>
+</main>
+
+<dialog id="drawer" aria-labelledby="historyTitle">
+  <div class="dialog-head">
+    <h2 id="historyTitle">History & PB</h2>
+    <form method="dialog"><button>Close</button></form>
+  </div>
+  <div id="pb"></div>
+  <p id="logNote"></p>
+  <div class="actions">
+    <button id="export">Export JSON</button>
+    <button id="clear">Clear logs</button>
+  </div>
+  <ol id="runs"></ol>
+</dialog>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const app = $('app'), video = $('video'), canvas = $('overlay');
+const ctx = canvas.getContext('2d');
+const GREEN = '#00E676', CYAN = '#00D2FF', AMBER = '#FFB300';
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const f = (x, n = 1) => x.toFixed(n);
+const now = () => performance.now();
+const KEY = 'pitchpace-vision-runs-v2';
+const VISION = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21';
+const MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+const EDGES = [
+  [11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],
+  [23,25],[25,27],[27,29],[29,31],[27,31],
+  [24,26],[26,28],[28,30],[30,32],[28,32],[7,0],[0,8]
+];
+
+let logs = [], storageOK = true;
+try {
+  const data = JSON.parse(localStorage.getItem(KEY) || '[]');
+  if (Array.isArray(data)) logs = data.filter(r => r &&
+    Number.isFinite(r.seconds) && Number.isFinite(r.meters) &&
+    Number.isFinite(r.peakKmh) && Number.isFinite(r.at));
+} catch { storageOK = false; }
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(logs)); storageOK = true; }
+  catch { storageOK = false; }
+  if ($('drawer').open) renderHistory();
+}
+
+let mode = 'idle', facing = 'environment', stream = null, epoch = 0;
+let loading = false, modelReady = false, modelPromise, fps = 0;
+let ballEnabled = false, ballModel = null, ballLoading = false, ballBox = null, ballTick = 0;
+let touches = 0, touchUntil = 0, lastTouch = -Infinity;
+let note = 'Prop phone side-on so Gate A & B fit in frame. Toggle Ball AI for dribble touch tracking.';
+let W = 1, H = 1, dpr = 1, dw = 1, dh = 1, ox = 0, oy = 0;
+let lane = null, cal = null, distance = 15, shuttle = false;
+let pose = null, hip = null, lastPose = -Infinity;
+let prev = null, arms = { ab:false, ba:false };
+let run = null, lastRun = null, live = 0;
+let feints = 0, feintUntil = 0, lastFeint = -Infinity, feintSamples = [];
+let demoStart = null;
+
+function say(text) { note = text; }
+function align() {
+  const r = canvas.getBoundingClientRect();
+  W = Math.max(r.width, 1); H = Math.max(r.height, 1);
+  dpr = Math.min(devicePixelRatio || 1, 2);
+  const w = Math.round(W * dpr), h = Math.round(H * dpr);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  if (mode === 'camera' && video.videoWidth && video.videoHeight) {
+    const scale = Math.max(W / video.videoWidth, H / video.videoHeight);
+    dw = video.videoWidth * scale; dh = video.videoHeight * scale;
+  } else { dw = W; dh = H; }
+  ox = (W - dw) / 2; oy = (H - dh) / 2;
+}
+new ResizeObserver(align).observe(app);
+const px = x => ox + x * dw;
+const py = y => oy + y * dh;
+const mirror = () => mode === 'camera' && facing === 'user';
+const screenX = x => px(mirror() ? 1 - x : x);
+const axisPixel = (axis, p) => axis === 'x' ? screenX(p) : py(p);
+
+function clearTracking() {
+  pose = hip = prev = null;
+  lastPose = -Infinity;
+  arms = { ab:false, ba:false };
+  feintSamples = [];
+  ballBox = null;
+  live = 0;
+}
+function abortRun(text) {
+  run = null;
+  clearTracking();
+  if (text) say(text);
+}
+function refreshButtons() {
+  $('camera').textContent = mode === 'camera' || loading ? 'Stop camera' : 'Start camera';
+  $('flip').textContent = facing === 'user' ? 'Camera: front' : 'Camera: rear';
+  $('demo').textContent = mode === 'demo' ? 'Exit demo' : 'Demo / Mock';
+  $('ballToggle').textContent = ballLoading ? 'Ball AI: loading…' : `Ball AI: ${ballEnabled ? 'on' : 'off'}`;
+  $('ballToggle').setAttribute('aria-pressed', String(ballEnabled));
+  $('calibrate').disabled = mode === 'idle' || loading || !!run ||
+    (mode === 'camera' && (!video.videoWidth || !modelReady));
+  $('calibrate').textContent = cal ? 'Cancel calibration' : 'Calibrate lane';
+  $('calibrate').setAttribute('aria-pressed', String(!!cal));
+  $('shuttle').textContent = `Shuttle: ${shuttle ? 'on' : 'off'}`;
+  $('shuttle').setAttribute('aria-pressed', String(shuttle));
+  $('shuttle').disabled = !!run;
+  $('meters').disabled = !!run;
+  $('replay').hidden = mode !== 'demo';
+  $('replay').disabled = !!cal;
+  app.classList.toggle('calibrating', !!cal);
+}
+function resetMode() {
+  epoch++;
+  stream?.getTracks().forEach(track => track.stop());
+  stream = null;
+  video.srcObject = null;
+  video.style.transform = '';
+  app.classList.remove('camera');
+  mode = 'idle'; loading = false; modelReady = false; fps = 0;
+  lane = cal = lastRun = null; demoStart = null;
+  feints = touches = 0; feintUntil = touchUntil = 0;
+  lastFeint = lastTouch = -Infinity;
+  abortRun(); align(); refreshButtons();
+}
+
+let audio;
+function unlockAudio() {
+  try {
+    const Audio = window.AudioContext || window.webkitAudioContext;
+    if (!audio && Audio) audio = new Audio();
+    if (audio?.state === 'suspended') audio.resume().catch(() => {});
+  } catch {}
+}
+document.addEventListener('click', unlockAudio, {capture:true});
+function cue(finish) {
+  if (audio?.state !== 'running') return;
+  const t = audio.currentTime, duration = finish ? .43 : .14;
+  const osc = audio.createOscillator(), gain = audio.createGain();
+  osc.type = finish ? 'sine' : 'triangle';
+  osc.frequency.setValueAtTime(finish ? 1660 : 870, t);
+  if (finish) {
+    osc.frequency.linearRampToValueAtTime(2440, t + .12);
+    osc.frequency.linearRampToValueAtTime(1920, t + duration);
+  }
+  gain.gain.setValueAtTime(.001, t);
+  gain.gain.exponentialRampToValueAtTime(.17, t + .018);
+  if (finish) {
+    gain.gain.exponentialRampToValueAtTime(.035, t + .21);
+    gain.gain.exponentialRampToValueAtTime(.15, t + .25);
+  }
+  gain.gain.exponentialRampToValueAtTime(.001, t + duration);
+  osc.connect(gain).connect(audio.destination);
+  osc.onended = () => { osc.disconnect(); gain.disconnect(); };
+  osc.start(t); osc.stop(t + duration + .01);
+}
+
+function loadModel() {
+  if (!modelPromise) modelPromise = (async () => {
+    const {FilesetResolver, PoseLandmarker} = await import(`${VISION}/vision_bundle.mjs`);
+    const files = await FilesetResolver.forVisionTasks(`${VISION}/wasm`);
+    const create = delegate => PoseLandmarker.createFromOptions(files, {
+      baseOptions:{modelAssetPath:MODEL, delegate},
+      runningMode:'VIDEO', numPoses:1, minPoseDetectionConfidence:.55,
+      minPosePresenceConfidence:.55, minTrackingConfidence:.55
+    });
+    try { return await create('GPU'); }
+    catch { return await create('CPU'); }
+  })().catch(err => { modelPromise = null; throw err; });
+  return modelPromise;
+}
+
+async function ensureBallModel() {
+  if (ballModel) return ballModel;
+  ballLoading = true; refreshButtons();
+  try {
+    if (!window.tf) {
+      await new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js';
+        s.onload = res; s.onerror = rej; document.head.append(s);
+      });
+    }
+    if (!window.cocoSsd) {
+      await new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js';
+        s.onload = res; s.onerror = rej; document.head.append(s);
+      });
+    }
+    ballModel = await window.cocoSsd.load({ base: 'lite_mobilenet_v2' });
+    return ballModel;
+  } finally {
+    ballLoading = false; refreshButtons();
+  }
+}
+
+function cameraError(err) {
+  if (err.name === 'NotAllowedError' || err.name === 'SecurityError')
+    return 'Camera blocked. Open on HTTPS or outside an iframe, or use Demo / Mock.';
+  if (err.name === 'NotFoundError' || err.name === 'OverconstrainedError')
+    return 'No usable camera found. Try switching cameras or use Demo / Mock.';
+  if (err.name === 'NotReadableError' || err.name === 'AbortError')
+    return 'Camera busy. Close other apps using it or use Demo / Mock.';
+  return 'Camera unavailable. Use HTTPS or Demo / Mock.';
+}
+
+async function startCamera() {
+  resetMode();
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+    say('Camera needs HTTPS or localhost. Try Demo / Mock.');
+    return;
+  }
+  const token = epoch;
+  loading = true; say('Waiting for camera permission…'); refreshButtons();
+  try {
+    const media = await navigator.mediaDevices.getUserMedia({
+      audio:false,
+      video:{facingMode:{ideal:facing}, width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30}}
+    });
+    if (token !== epoch) { media.getTracks().forEach(t => t.stop()); return; }
+    stream = media;
+    const track = stream.getVideoTracks()[0];
+    const actual = track.getSettings().facingMode;
+    if (actual === 'user' || actual === 'environment') facing = actual;
+    track.addEventListener('ended', () => {
+      if (token !== epoch) return;
+      resetMode(); say('Camera disconnected.');
+    }, {once:true});
+    video.srcObject = stream;
+    mode = 'camera';
+    video.style.transform = mirror() ? 'scaleX(-1)' : '';
+    app.classList.add('camera');
+    await video.play();
+    if (token !== epoch) return;
+  } catch (err) {
+    if (token === epoch) { resetMode(); say(cameraError(err)); }
+    return;
+  }
+  align();
+  say('Loading Pose model…');
+  try {
+    const model = await loadModel();
+    if (token !== epoch) return;
+    loading = false; modelReady = true;
+    say('Tap Calibrate lane (Gate A → Gate B). Keep full body in frame.');
+    refreshButtons();
+    infer(model, token);
+  } catch (err) {
+    if (token !== epoch) return;
+    console.error(err);
+    resetMode();
+    say('Pose model failed to load. Check network or use Demo / Mock.');
+  }
+}
+
+function infer(model, token) {
+  let previousMediaTime = -1, frames = 0, period = now();
+  let sourceAspect = video.videoWidth / video.videoHeight;
+  const schedule = () => {
+    if (token !== epoch) return;
+    if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(process);
+    else requestAnimationFrame(t => process(t, null));
+  };
+  async function process(t, meta) {
+    if (token !== epoch) return;
+    const mt = meta?.mediaTime ?? video.currentTime;
+    if (!document.hidden && video.readyState >= 2 && mt !== previousMediaTime) {
+      const aspect = video.videoWidth / video.videoHeight;
+      if (Number.isFinite(aspect) && aspect > 0 && aspect !== sourceAspect) {
+        sourceAspect = aspect; align(); lane = cal = null;
+        abortRun('Framing changed. Recalibrate lane.'); refreshButtons();
+      }
+      previousMediaTime = mt;
+      try {
+        const result = model.detectForVideo(video, t);
+        ingest(result.landmarks[0] || null, t);
+      } catch (err) {
+        console.error(err); resetMode(); say('Pose tracking stopped.'); return;
+      }
+      const stride = fps > 0 && fps < 18 ? 3 : 2;
+      if (ballEnabled && ballModel && (++ballTick % stride === 0)) {
+        try {
+          const preds = await ballModel.detect(video, 4, .35);
+          const ball = preds.find(p => p.class === 'sports ball');
+          if (ball) {
+            const [bx, by, bw, bh] = ball.bbox;
+            const vw = video.videoWidth || 1, vh = video.videoHeight || 1;
+            ballBox = { x: bx / vw, y: by / vh, w: bw / vw, h: bh / vh };
+            checkBallTouch(t);
+          } else {
+            ballBox = null;
+          }
+        } catch {}
+      }
+      frames++;
+    }
+    if (t - period >= 1000) {
+      fps = Math.round(frames * 1000 / (t - period));
+      frames = 0; period = t;
+    }
+    schedule();
+  }
+  schedule();
+}
+
+function checkBallTouch(t) {
+  if (!pose || !ballBox) return;
+  const cx = ballBox.x + ballBox.w / 2, cy = ballBox.y + ballBox.h / 2;
+  const feet = [27, 28, 31, 32].map(i => pose[i]).filter(visible);
+  if (!feet.length) return;
+  const near = feet.some(pt => Math.hypot(pt.x - cx, pt.y - cy) < .095);
+  if (near && t - lastTouch > 280) {
+    touches++; lastTouch = t; touchUntil = t + 360;
+  }
+}
+
+function readyText() {
+  return lane
+    ? `Ready (${lane.axis.toUpperCase()} axis · angle factor ${f(lane.angleGain,2)}).${shuttle ? ' Shuttle active.' : ''}`
+    : 'Tap Calibrate lane to place Gate A & Gate B.';
+}
+function startCalibration() {
+  if (cal) { cal = null; say(lane ? readyText() : 'Calibration cancelled.'); }
+  else {
+    abortRun(); demoStart = null;
+    cal = {points:[], deadline:now() + 12000};
+    say('Tap Gate A (start), then Gate B (breaker).');
+  }
+  refreshButtons();
+}
+canvas.addEventListener('pointerup', event => {
+  if (!cal || now() > cal.deadline || !event.isPrimary) return;
+  const r = canvas.getBoundingClientRect();
+  let x = (event.clientX - r.left - ox) / dw;
+  const y = (event.clientY - r.top - oy) / dh;
+  if (mirror()) x = 1 - x;
+  const point = {x:clamp(x,0,1), y:clamp(y,0,1)};
+  if (!cal.points.length) { cal.points.push(point); return; }
+  const a = cal.points[0];
+  const dx = Math.abs(a.x - point.x) * dw, dy = Math.abs(a.y - point.y) * dh;
+  const span = Math.hypot(dx, dy);
+  if (span < 36) { say('Gates too close. Tap farther apart.'); return; }
+  const axis = dx >= dy ? 'x' : 'y';
+  // Simple camera-angle compensation when lane is diagonal relative to screen axis.
+  const cosTheta = clamp((axis === 'x' ? dx : dy) / span, 0.55, 1);
+  const angleGain = 1 / cosTheta;
+  lane = {axis, a:a[axis], b:point[axis], angleGain};
+  cal = null; clearTracking();
+  if (mode === 'demo') playDemo();
+  else say(readyText());
+  refreshButtons();
+});
+
+function visible(p) {
+  return p && Number.isFinite(p.x) && Number.isFinite(p.y) &&
+    (p.visibility ?? 1) >= .55 && (p.presence ?? 1) >= .5;
+}
+function ingest(points, t) {
+  const l = points?.[23], r = points?.[24];
+  if (!visible(l) || !visible(r)) { pose = hip = null; return; }
+  if (t - lastPose > 450) {
+    if (run) abortRun('Tracking paused. Rep discarded.');
+    else clearTracking();
+    refreshButtons();
+  }
+  pose = points;
+  hip = {x:(l.x + r.x)/2, y:(l.y + r.y)/2};
+  lastPose = t;
+  if (cal) return;
+  detectFeint(points, t);
+  if (lane) trackLane(hip[lane.axis], t);
+}
+function detectFeint(points, t) {
+  const l = points[11], r = points[12];
+  if (!visible(l) || !visible(r)) { feintSamples = []; return; }
+  const sx = (l.x + r.x)/2, sy = (l.y + r.y)/2;
+  const scale = Math.hypot((sx-hip.x)*dw, (sy-hip.y)*dh);
+  if (scale < 12) { feintSamples = []; return; }
+  const cur = {t, h:hip.x*dw, offset:(sx-hip.x)*dw, scale};
+  feintSamples.push(cur);
+  while (feintSamples.length && t - feintSamples[0].t > 560) feintSamples.shift();
+  const a = feintSamples[0];
+  if (t - lastFeint < 680 || t - a.t < 320) return;
+  const center = (a.t + t) / 2;
+  const b = feintSamples.reduce((best, p) =>
+    Math.abs(p.t-center) < Math.abs(best.t-center) ? p : best, a);
+  if (b.t - a.t < 110 || t - b.t < 110) return;
+  const size = (a.scale + b.scale + cur.scale)/3;
+  const rate = (p, q, key) => (q[key]-p[key])*1000/((q.t-p.t)*size);
+  const sharp = (u,v,min) => u*v < 0 && Math.min(Math.abs(u),Math.abs(v)) >= min;
+  const ankleCue = [27,28,31,32].some(i => visible(points[i]));
+  const offsetThresh = ankleCue ? .46 : .58;
+  const hipThresh = ankleCue ? .25 : .33;
+  if (sharp(rate(a,b,'offset'), rate(b,cur,'offset'), offsetThresh) &&
+      sharp(rate(a,b,'h'), rate(b,cur,'h'), hipThresh)) {
+    feints++; lastFeint = t; feintUntil = t + 520; feintSamples = [];
+  }
+}
+
+function trackLane(coord, t) {
+  const q = (coord - lane.a) / (lane.b - lane.a);
+  if (q <= -.025) arms.ab = true;
+  if (q >= 1.025) arms.ba = true;
+  const p = prev; prev = {q,t};
+  if (!p || t <= p.t) return;
+  const dt = t - p.t, dq = q - p.q;
+  const crosses = gate => dq > 0 ? p.q < gate && q >= gate : dq < 0 && p.q > gate && q <= gate;
+  const crossingTime = gate => lerp(p.t, t, clamp((gate - p.q)/dq,0,1));
+
+  if (!run) {
+    const ab = dq > 0 && arms.ab && crosses(0);
+    const ba = dq < 0 && shuttle && arms.ba && crosses(1);
+    if (!ab && !ba) return;
+    run = {t:crossingTime(ab ? 0 : 1), dir:ab ? 1 : -1,
+      smooth:0, rawPeak:0, peak:0, covered:0, feintBase:feints, touchBase:touches,
+      meters:distance, gain:lane.angleGain || 1};
+    arms[ab ? 'ab' : 'ba'] = false;
+    cue(false);
+    say(ab ? 'Sprint live · A → B' : 'Return rep live · B → A');
+    refreshButtons();
+  }
+
+  const end = run.dir === 1 ? 1 : 0;
+  const finish = dq * run.dir > 0 && crosses(end);
+  const to = finish ? crossingTime(end) : t;
+  const interval = Math.max(0, to - Math.max(p.t, run.t));
+  const instantaneous = Math.abs(dq) * run.meters * run.gain * 1000 / dt;
+  run.rawPeak = Math.max(run.rawPeak, Math.min(instantaneous, 14));
+  run.smooth = lerp(run.smooth, instantaneous, 1 - Math.exp(-interval/120));
+  run.peak = Math.max(run.peak, run.smooth);
+  live = run.smooth;
+  run.covered = clamp(run.dir === 1 ? q : 1-q, 0, 1) * run.meters;
+  if (finish && to > run.t) finishRun(to);
+}
+function finishRun(t) {
+  const seconds = (t - run.t) / 1000;
+  if (seconds < 0.35) { abortRun('False trigger ignored (<0.35s).'); refreshButtons(); return; }
+  const avgMps = (run.meters * run.gain) / seconds;
+  const entry = {
+    at:Date.now(), direction:run.dir === 1 ? 'A → B' : 'B → A',
+    seconds, meters:run.meters, avgMps, avgKmh:avgMps*3.6,
+    peakMps:run.peak, peakKmh:run.peak*3.6, rawPeakKmh:run.rawPeak*3.6,
+    feints:feints - run.feintBase, touches:touches - run.touchBase,
+    demo:mode === 'demo'
+  };
+  lastRun = entry; logs.unshift(entry); save();
+  run = null; live = 0; cue(true);
+  say(shuttle ? 'Split logged. Go beyond gate to turn.' : 'Split logged. Return outside Gate A.');
+  refreshButtons();
+}
+
+function playDemo() {
+  abortRun(); lastRun = null;
+  if (!lane) lane = {axis:'x', a:.25, b:.75, angleGain:1};
+  demoStart = now();
+  say('Mock sprint + feint + ball touch simulation running.');
+  refreshButtons();
+}
+function demoFrame(t) {
+  if (demoStart === null || !lane) return;
+  const elapsed = (t - demoStart) / 1000;
+  const outbound = clamp((elapsed - .65) / 3.0, 0, 1);
+  const back = shuttle ? clamp((elapsed - 4.4) / 3.0, 0, 1) : 0;
+  const q = -.15 + (outbound - back) * 1.30;
+  const pos = lerp(lane.a, lane.b, q);
+  const scale = Math.max(25, Math.min(W,H) * .15);
+  const step = Math.sin(elapsed * 20);
+  const feintWave = (elapsed > 1.3 && elapsed < 2.2) ? Math.sin(elapsed * 16) * .045 : 0;
+  const x = (lane.axis === 'x' ? pos : .50 + .015 * step) + feintWave;
+  const y = lane.axis === 'y' ? pos : .51 + .008 * Math.abs(step);
+  const joints = [];
+  const joint = (i,dx,dy) => { joints[i] = {x:x+dx*scale/W,y:y+dy*scale/H}; };
+  joint(0,0,-.93); joint(7,-.10,-.94); joint(8,.10,-.94);
+  joint(11,-.24-feintWave*4,-.60); joint(12,.24-feintWave*4,-.60);
+  joint(13,-.31+step*.16,-.38); joint(14,.31-step*.16,-.38);
+  joint(15,-.28+step*.23,-.14); joint(16,.28-step*.23,-.14);
+  joint(23,-.13,0); joint(24,.13,0);
+  joint(25,-.17+step*.28,.43); joint(26,.17-step*.28,.43);
+  joint(27,-.19+step*.47,.89); joint(28,.19-step*.47,.89);
+  joint(31,-.08+step*.47,.92); joint(32,.30-step*.47,.92);
+  ballBox = { x: joints[27].x - .025, y: joints[27].y - .025, w: .05, h: .05 };
+  ingest(joints, t);
+  checkBallTouch(t);
+  if (elapsed > (shuttle ? 7.7 : 4.2)) { demoStart = null; say('Mock complete. Tap Replay.'); }
+}
+
+function drawGate(axis, value, label, color) {
+  const v = axisPixel(axis,value), isX = axis === 'x';
+  if (v < 0 || v > (isX ? W : H)) return;
+  ctx.strokeStyle = ctx.shadowColor = color; ctx.shadowBlur = 10; ctx.lineWidth = 2;
+  ctx.beginPath();
+  if (isX) { ctx.moveTo(v,0); ctx.lineTo(v,H); } else { ctx.moveTo(0,v); ctx.lineTo(W,v); }
+  ctx.stroke(); ctx.shadowBlur = 0;
+  const x = isX ? clamp(v+5,3,Math.max(3,W-60)) : 8;
+  const y = isX ? H*.37 : clamp(v-26,2,Math.max(2,H-24));
+  ctx.fillStyle = '#0A0E12'; ctx.fillRect(x,y,55,23);
+  ctx.fillStyle = color; ctx.font = 'bold 11px system-ui'; ctx.fillText(label,x+5,y+15);
+}
+function dot(x,y,r) { ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill(); }
+function draw() {
+  ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H);
+  if (lane && !cal) { drawGate(lane.axis,lane.a,'GATE A',GREEN); drawGate(lane.axis,lane.b,'GATE B',CYAN); }
+  if (cal?.points[0]) { ctx.fillStyle = GREEN; dot(screenX(cal.points[0].x),py(cal.points[0].y),6); }
+  if (ballBox) {
+    const bx = screenX(ballBox.x + ballBox.w / 2), by = py(ballBox.y + ballBox.h / 2);
+    const br = Math.max(10, Math.hypot(ballBox.w * dw, ballBox.h * dh) / 2);
+    ctx.strokeStyle = AMBER; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2); ctx.stroke();
+  }
+  if (!pose) return;
+  ctx.strokeStyle = ctx.fillStyle = ctx.shadowColor = GREEN; ctx.shadowBlur = 5; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (const [i,j] of EDGES) {
+    const a = pose[i], b = pose[j];
+    if (!visible(a) || !visible(b)) continue;
+    ctx.moveTo(screenX(a.x),py(a.y)); ctx.lineTo(screenX(b.x),py(b.y));
+  }
+  ctx.stroke();
+  for (const i of [0,11,12,13,14,15,16,23,24,25,26,27,28]) {
+    const p = pose[i]; if (visible(p)) dot(screenX(p.x),py(p.y),2.7);
+  }
+  if (hip) { ctx.fillStyle = ctx.shadowColor = CYAN; dot(screenX(hip.x),py(hip.y),5); }
+  ctx.shadowBlur = 0;
+}
+function text(id, value) { const el = $(id); if (el.textContent !== value) el.textContent = value; }
+function updateHUD(t) {
+  const tracking = !!pose && t - lastPose < 450, mock = mode === 'demo';
+  text('badge', cal ? 'CALIBRATING' : mock ? (run ? 'MOCK · RUN' : 'MOCK')
+    : loading ? 'CONNECTING' : mode === 'camera'
+    ? `${run ? 'RUN' : tracking ? 'LIVE' : 'FIND POSE'} · ${fps} FPS` : 'STANDBY');
+  text('peak', run ? f(run.peak*3.6) : lastRun ? f(lastRun.peakKmh) : '—');
+  text('split', run ? f(Math.max(0,t-run.t)/1000,3) : lastRun ? f(lastRun.seconds,3) : '—');
+  text('feints', String(feints));
+  text('touches', String(touches));
+  $('feintFlash').hidden = t >= feintUntil;
+  $('touchFlash').hidden = t >= touchUntil;
+  const current = run
+    ? `${f(live*3.6)} km/h · ${f(live,2)} m/s · ${f(run.covered)}/${f(run.meters)} m`
+    : lastRun
+    ? `Avg ${f(lastRun.avgKmh)} km/h · RawPk ${f(lastRun.rawPeakKmh||lastRun.peakKmh)} · ${lastRun.touches||0} touches`
+    : lane ? `${distance} m · ${lane.axis.toUpperCase()} · gain ${f(lane.angleGain,2)}x` : 'No lane set';
+  text('detail', cal ? `Tap Gate ${cal.points.length ? 'B' : 'A'} · ${Math.max(0,Math.ceil((cal.deadline-t)/1000))}s` : current);
+  text('notice', note);
+}
+let lastHud = -Infinity;
+function frame(t) {
+  if (cal && t > cal.deadline) { cal = null; say('Calibration timed out.'); refreshButtons(); }
+  if (mode === 'demo') demoFrame(t);
+  if (mode === 'camera' && t - lastPose > 450 && (run || prev || pose)) {
+    abortRun(run ? 'Pose lost. Rep discarded.' : ''); refreshButtons();
+  }
+  draw();
+  if (t - lastHud > 40) { updateHUD(t); lastHud = t; }
+  requestAnimationFrame(frame);
+}
+
+function renderHistory() {
+  const real = logs.filter(r => !r.demo);
+  const today = new Date().toDateString();
+  const pb15 = real.filter(r => Math.abs(r.meters-15) < .00001).reduce((b,r) => Math.min(b,r.seconds), Infinity);
+  const top = real.reduce((b,r) => Math.max(b,r.peakKmh), 0);
+  const total = real.filter(r => new Date(r.at).toDateString() === today).reduce((s,r) => s+r.meters, 0);
+  $('pb').replaceChildren(...[['Best 15 m', Number.isFinite(pb15)?`${f(pb15,3)} s`:'—'],
+    ['Top speed', real.length?`${f(top)} km/h`:'—'], ['Today', `${f(total)} m`]].map(([l,v]) => {
+    const d = document.createElement('div'), s = document.createElement('small'), b = document.createElement('strong');
+    s.textContent = l; b.textContent = v; d.append(s,b); return d;
+  }));
+  text('logNote', (storageOK ? 'Stored locally.' : 'Storage unavailable.') + ' Mock runs excluded from PBs.');
+  const rows = logs.slice(0,100).map(r => {
+    const li = document.createElement('li');
+    li.textContent = `${r.demo?'MOCK · ':''}${new Date(r.at).toLocaleString()} · ${r.direction} · ${f(r.meters)}m in ${f(r.seconds,3)}s · avg ${f(r.avgKmh)} · pk ${f(r.peakKmh)} · ${r.feints} feints · ${r.touches||0} touches`;
+    return li;
+  });
+  $('runs').replaceChildren(...(rows.length ? rows : [Object.assign(document.createElement('li'),{textContent:'No runs yet.'})]));
+  $('export').disabled = $('clear').disabled = !logs.length;
+}
+
+$('camera').onclick = () => mode === 'camera' || loading ? (resetMode(), say('Camera stopped.')) : startCamera();
+$('flip').onclick = () => { facing = facing === 'environment' ? 'user' : 'environment'; mode === 'camera' || loading ? startCamera() : refreshButtons(); };
+$('demo').onclick = () => { const was = mode === 'demo'; resetMode(); was ? say('Demo closed.') : (mode='demo', align(), playDemo()); };
+$('ballToggle').onclick = async () => {
+  ballEnabled = !ballEnabled;
+  if (ballEnabled && !ballModel) {
+    try { await ensureBallModel(); say('Ball AI ready (COCO-SSD sports ball).'); }
+    catch { ballEnabled = false; say('Ball AI failed to load.'); }
+  }
+  refreshButtons();
+};
+$('replay').onclick = playDemo;
+$('calibrate').onclick = startCalibration;
+$('shuttle').onclick = () => { shuttle = !shuttle; mode === 'demo' && !cal ? playDemo() : lane && !cal && say(readyText()); refreshButtons(); };
+$('meters').onchange = () => { const v = $('meters').valueAsNumber; if (Number.isFinite(v)&&v>=.5&&v<=1000) distance=v; else say('Enter 0.5–1000 m.'); $('meters').value=String(distance); };
+$('history').onclick = () => { renderHistory(); $('drawer').showModal(); };
+$('clear').onclick = () => { if (confirm('Clear all logs?')) { logs=[]; save(); } };
+$('export').onclick = () => {
+  const blob = new Blob([JSON.stringify({app:'PitchPace Vision v2',runs:logs},null,2)],{type:'application/json'});
+  const url = URL.createObjectURL(blob), a = Object.assign(document.createElement('a'),{href:url,download:'pitchpace-vision-v2.json'});
+  document.body.append(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),10000);
+};
+video.addEventListener('resize', align);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return;
+  const replay = mode === 'demo' && demoStart !== null; demoStart = null;
+  abortRun(replay ? 'Demo paused.' : run ? 'Rep discarded.' : ''); refreshButtons();
+});
+window.addEventListener('pagehide', () => { resetMode(); say('Start camera or Demo.'); });
+align(); refreshButtons(); updateHUD(now()); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
